@@ -1,5 +1,12 @@
 angular.module('palladio.controllers', ['palladio.services', 'palladio'])
-	.controller('WorkflowCtrl', function (version, $rootScope, $scope, $location, $controller, $compile, $timeout, dataService, spinnerService, loadService, palladioService, $http, filterService, embedService) {
+	// Settings of the views and filters, kept while the user is away on the Data
+	// page. The /visualization page is rebuilt from scratch on the way back, so
+	// VisualizationCtrl saves a snapshot here when it's torn down and restores it.
+	.factory('visStateCache', function () {
+		return { state: null };
+	})
+
+	.controller('WorkflowCtrl', function (version, $rootScope, $scope, $location, $controller, $compile, $timeout, dataService, spinnerService, loadService, palladioService, $http, filterService, embedService, visStateCache) {
 
 		// Embed mode (read-only single view for iframes); see js/embed.js.
 		$rootScope.embed = embedService;
@@ -135,6 +142,10 @@ angular.module('palladio.controllers', ['palladio.services', 'palladio'])
 
 
 		$scope.onLoad = function(json) {
+			// A freshly loaded project brings its own view settings; don't let
+			// settings from before the load override them.
+			visStateCache.state = null;
+
 			// Only move on to the visualization if the save file has a visualization part, in
 			// which case it would have a layout specified.
 			if(!loadService.layout()) {
@@ -542,7 +553,7 @@ angular.module('palladio.controllers', ['palladio.services', 'palladio'])
 		$(window).resize(resizeLinks);*/
 	})
 
-	.controller("VisualizationCtrl", function ($scope, $controller, data, $window, $location, $compile, exportService, loadService, palladioService, componentService, dataService, embedService) {
+	.controller("VisualizationCtrl", function ($scope, $controller, data, $window, $location, $compile, exportService, loadService, palladioService, componentService, dataService, embedService, visStateCache) {
 
 		// In embed mode views and filters are read-only: no settings panels.
 		var showSettings = !embedService.active;
@@ -579,11 +590,15 @@ angular.module('palladio.controllers', ['palladio.services', 'palladio'])
 		};
 
 		// Normally all four views are built up front; an embed only builds the one it shows.
+		// Views are children of this page's scope (componentService defaults to $rootScope),
+		// so leaving the page destroys them and they deregister their save/restore
+		// functions. Otherwise each visit to the Data page left a hidden copy of every
+		// view registered, and Download saved the stale copies' settings first.
 		['graph', 'geo', 'table', 'grid'].forEach(function (layout) {
 			if(embedService.active && layout !== embedService.layout) return;
 			var v = views[layout];
 			componentService.promiseAdd(v.component, v.selector,
-				angular.extend({ showSettings: showSettings }, v.options));
+				angular.extend({ showSettings: showSettings }, v.options), $scope);
 		});
 
 		// Compile new filters, add them to the WorkflowCtrl scope (parent)
@@ -786,11 +801,51 @@ angular.module('palladio.controllers', ['palladio.services', 'palladio'])
 		);
 
 		$scope.$on('$destroy', function () {
+			// Snapshot every view's and filter's settings before they're torn down.
+			// This listener runs before the child views' own '$destroy' listeners,
+			// so their state functions are still registered here.
+			if(!embedService.active) {
+				visStateCache.state = palladioService.getStateFunctions().map(function (s) {
+					try {
+						return { type: s.type, importJson: s.export() };
+					} catch (e) {
+						console.warn('Could not save the settings of a ' + s.type + ' view.', e);
+						return null;
+					}
+				}).filter(function (s) { return s; });
+			}
 			deregister.forEach(function(f) { f(); });
 		});
 
+		// Like loadService.build, but one view failing to restore (for example because
+		// a field it used was removed on the Data page) doesn't stop the others.
+		function restoreState(saved, stateFunctions) {
+			var byType = d3.map();
+			saved.forEach(function (v) {
+				if(!byType.has(v.type)) byType.set(v.type, []);
+				byType.get(v.type).push(v.importJson);
+			});
+			stateFunctions.forEach(function (s) {
+				var queue = byType.get(s.type);
+				if(!queue || !queue.length) return;
+				try {
+					s.import(queue.shift());
+				} catch (e) {
+					console.warn('Could not restore the settings of a ' + s.type + ' view.', e);
+				}
+			});
+		}
+
 		// Total hack, but we need to give the directives time to finish registering themselves.
 		setTimeout(function() {
+			var saved = visStateCache.state;
+			visStateCache.state = null;
+			if(saved) {
+				// Coming back from the Data page: put back what the user had. The layout
+				// stays as whichever view they just clicked in the navbar.
+				restoreState(saved, palladioService.getStateFunctions());
+				return;
+			}
 			if(loadService.layout()) $scope.setLayout(loadService.layout());
 			loadService.build(palladioService.getStateFunctions());
 			// The view named in an embed URL wins over the layout saved in the file.

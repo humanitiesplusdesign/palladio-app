@@ -851,6 +851,20 @@ angular.module('palladio.controllers', ['palladio.services', 'palladio'])
 			// The view named in an embed URL wins over the layout saved in the file.
 			if(embedService.active) {
 				$scope.$apply(function() { $scope.setLayout(embedService.layout); });
+				// An embedded map opens zoomed to its data, not to the center/zoom saved
+				// in the file, by pressing the map's own "Zoom to data" button once the
+				// restored center/zoom have been applied. It's pressed twice: the first
+				// zoom change after load draws the tiles and points offset from where
+				// Leaflet thinks they are (seen with the map component's Leaflet 0.7),
+				// and the second press, a pan to the same bounds, puts them right.
+				if(embedService.layout === 'geo') {
+					var zoomToData = function() {
+						var button = document.querySelector('#map-view-with-settings .zoom-to-data-control');
+						if(button) button.click();
+					};
+					setTimeout(zoomToData, 500);
+					setTimeout(zoomToData, 1500);
+				}
 			}
 		}, 1000);
 	});

@@ -151,11 +151,11 @@
 									<label>
 										<span data-ng-class="{ 'text-danger': selectedFieldMetadata.unassignedSpecialChars.length !==  selectedFieldMetadata.verifiedSpecialChars.length}">
 											Verify special characters
-										</span> <i class="fa fa-question-circle hint" popover-trigger="mouseenter" popover="Special characters may be errors or multiple-value delimiters."></i></label>
+										</span> <i class="fa fa-question-circle hint" popover-trigger="mouseenter" uib-popover="Special characters may be errors or multiple-value delimiters."></i></label>
 									<div specials></div>
 								</div>
 
-								<label>Multiple values <i class="fa fa-question-circle hint" popover-trigger="mouseenter" popover="Field contains multiple values that are split by this character."></i></label>
+								<label>Multiple values <i class="fa fa-question-circle hint" popover-trigger="mouseenter" uib-popover="Field contains multiple values that are split by this character."></i></label>
 								<input type="text" id="val-delimiter" class="form-control"
 									data-ng-model="selectedFieldMetadata.mvDelimiter"
 									data-ng-change="updateMetadata()"/>

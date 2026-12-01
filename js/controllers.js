@@ -1,5 +1,15 @@
 angular.module('palladio.controllers', ['palladio.services', 'palladio'])
-	.controller('WorkflowCtrl', function (version, $rootScope, $scope, $location, $controller, $compile, $timeout, dataService, spinnerService, loadService, palladioService, $http, filterService) {
+	// Settings of the views and filters, kept while the user is away on the Data
+	// page. The /visualization page is rebuilt from scratch on the way back, so
+	// VisualizationCtrl saves a snapshot here when it's torn down and restores it.
+	.factory('visStateCache', function () {
+		return { state: null };
+	})
+
+	.controller('WorkflowCtrl', function (version, $rootScope, $scope, $location, $controller, $compile, $timeout, dataService, spinnerService, loadService, palladioService, $http, filterService, embedService, visStateCache) {
+
+		// Embed mode (read-only single view for iframes); see js/embed.js.
+		$rootScope.embed = embedService;
 
 		spinnerService.pSpin();
 		spinnerService.pHide();
@@ -60,7 +70,7 @@ angular.module('palladio.controllers', ['palladio.services', 'palladio'])
 		$rootScope.location = $location;
 
 		// Property (in addition to the above 3) required by the visualization stage.
-		$scope.layout = 'geo';
+		$scope.layout = embedService.active ? embedService.layout : 'geo';
 
 		// Initialize the scope element that controls filter visibility.
 		$scope.expandedFilters = true;
@@ -73,7 +83,7 @@ angular.module('palladio.controllers', ['palladio.services', 'palladio'])
 			url : 'URL'
 		};
 
-		$scope.version = "1.2";
+		$scope.version = "1.3.2";
 
 		$scope.$watch(function(){ return $('#footer').html(); }, function(){
 			$('*[data-toggle="tooltip"]').tooltip({container:'body'});
@@ -132,6 +142,10 @@ angular.module('palladio.controllers', ['palladio.services', 'palladio'])
 
 
 		$scope.onLoad = function(json) {
+			// A freshly loaded project brings its own view settings; don't let
+			// settings from before the load override them.
+			visStateCache.state = null;
+
 			// Only move on to the visualization if the save file has a visualization part, in
 			// which case it would have a layout specified.
 			if(!loadService.layout()) {
@@ -169,7 +183,11 @@ angular.module('palladio.controllers', ['palladio.services', 'palladio'])
 
 		$scope.loadFile = loadFile;
 
-		if($location.search().file) {
+		if(embedService.active) {
+			// The /visualization route resolve loads the embedded project (see js/app.js),
+			// so just make sure we're on that route.
+			if($location.path() !== '/visualization') $location.path('/visualization');
+		} else if($location.search().file) {
 			// Load the file from the path on the URL.
 			loadFile($location.search().file);
 		} else {
@@ -178,10 +196,13 @@ angular.module('palladio.controllers', ['palladio.services', 'palladio'])
 			spinnerService.hide();
 		}
 
-		// Alert when leaving
-		$(window).bind('beforeunload', function(){
-			return 'By leaving this page you will lose your work.';
-		});
+		// Alert when leaving (not in embed mode: there's no work to lose, and the
+		// prompt would fire inside the host page's iframe).
+		if(!embedService.active) {
+			$(window).bind('beforeunload', function(){
+				return 'By leaving this page you will lose your work.';
+			});
+		}
 
 	})
 
@@ -532,7 +553,10 @@ angular.module('palladio.controllers', ['palladio.services', 'palladio'])
 		$(window).resize(resizeLinks);*/
 	})
 
-	.controller("VisualizationCtrl", function ($scope, $controller, data, $window, $location, $compile, exportService, loadService, palladioService, componentService, dataService) {
+	.controller("VisualizationCtrl", function ($scope, $controller, data, $window, $location, $compile, exportService, loadService, palladioService, componentService, dataService, embedService, visStateCache) {
+
+		// In embed mode views and filters are read-only: no settings panels.
+		var showSettings = !embedService.active;
 
 		$scope.showFilters = function () {
 			if($location.path() === '/upload' || $location.path() === '/link' || $location.path() === '/' || $location.path() === '/index.html') {
@@ -558,22 +582,24 @@ angular.module('palladio.controllers', ['palladio.services', 'palladio'])
 			return $('#filters').children().length;
 		};
 
-    componentService.promiseAdd('graph', "#graph-view-with-settings", {
-      showSettings: true
-    });
-    
-    componentService.promiseAdd('map', "#map-view-with-settings", {
-      showSettings: true
-    });
-    
-    componentService.promiseAdd('table', "#table-view-with-settings", {
-      showSettings: true,
-			maxDisplay: 1000
-    });
-    
-    componentService.promiseAdd('cards', "#card-view-with-settings", {
-      showSettings: true
-    });
+		var views = {
+			graph: { component: 'graph', selector: '#graph-view-with-settings', options: {} },
+			geo:   { component: 'map',   selector: '#map-view-with-settings',   options: {} },
+			table: { component: 'table', selector: '#table-view-with-settings', options: { maxDisplay: 1000 } },
+			grid:  { component: 'cards', selector: '#card-view-with-settings',  options: {} }
+		};
+
+		// Normally all four views are built up front; an embed only builds the one it shows.
+		// Views are children of this page's scope (componentService defaults to $rootScope),
+		// so leaving the page destroys them and they deregister their save/restore
+		// functions. Otherwise each visit to the Data page left a hidden copy of every
+		// view registered, and Download saved the stale copies' settings first.
+		['graph', 'geo', 'table', 'grid'].forEach(function (layout) {
+			if(embedService.active && layout !== embedService.layout) return;
+			var v = views[layout];
+			componentService.promiseAdd(v.component, v.selector,
+				angular.extend({ showSettings: showSettings }, v.options), $scope);
+		});
 
 		// Compile new filters, add them to the WorkflowCtrl scope (parent)
 		// and then append them to the DOM.
@@ -587,7 +613,7 @@ angular.module('palladio.controllers', ['palladio.services', 'palladio'])
 						$('#filters').prepend('<li><div id="' + newTLId + '"></div></li>');
 						componentService.add('timeline', "#"+newTLId, {
 								showControls: true,
-								showSettings: true,
+								showSettings: showSettings,
 								showAccordion: true,
 								height: 250
 							}, $scope);
@@ -597,7 +623,9 @@ angular.module('palladio.controllers', ['palladio.services', 'palladio'])
 					if(!$scope.blurTimeSpan) {
 						var newId = 'palladio-partime-filter-' + Math.floor(Math.random() * 10000);
 						$('#filters').prepend('<li><div id="' + newId + '"></div></li>');
-						componentService.add('timespan', "#"+newId, {}, $scope);
+						componentService.add('timespan', "#"+newId, {
+								showSettings: showSettings
+							}, $scope);
 					}
 					break;
 				case 'facet':
@@ -606,7 +634,7 @@ angular.module('palladio.controllers', ['palladio.services', 'palladio'])
 						$('#filters').prepend('<li><div id="' + newId + '"></div></li>');
 						componentService.add('facet', "#"+newId, {
               showControls: true,
-              showSettings: true,
+              showSettings: showSettings,
               showAccordion: true,
               showDropArea: false,
               height: "200px",
@@ -635,6 +663,11 @@ angular.module('palladio.controllers', ['palladio.services', 'palladio'])
 
 		// If the data is undefined, redirect back to '/'
 		if(!data.metadata || data.metadata.length === 0) {
+			if(embedService.active) {
+				// Reloading would just loop; show the error overlay instead.
+				embedService.error = 'This Palladio project has no data to display.';
+				return;
+			}
 			$window.location = '#/';
 			// Unbind the beforeunload handler so that we don't trigger a dialog on 2nd reload.
 			$(window).unbind('beforeunload');
@@ -768,12 +801,70 @@ angular.module('palladio.controllers', ['palladio.services', 'palladio'])
 		);
 
 		$scope.$on('$destroy', function () {
+			// Snapshot every view's and filter's settings before they're torn down.
+			// This listener runs before the child views' own '$destroy' listeners,
+			// so their state functions are still registered here.
+			if(!embedService.active) {
+				visStateCache.state = palladioService.getStateFunctions().map(function (s) {
+					try {
+						return { type: s.type, importJson: s.export() };
+					} catch (e) {
+						console.warn('Could not save the settings of a ' + s.type + ' view.', e);
+						return null;
+					}
+				}).filter(function (s) { return s; });
+			}
 			deregister.forEach(function(f) { f(); });
 		});
 
+		// Like loadService.build, but one view failing to restore (for example because
+		// a field it used was removed on the Data page) doesn't stop the others.
+		function restoreState(saved, stateFunctions) {
+			var byType = d3.map();
+			saved.forEach(function (v) {
+				if(!byType.has(v.type)) byType.set(v.type, []);
+				byType.get(v.type).push(v.importJson);
+			});
+			stateFunctions.forEach(function (s) {
+				var queue = byType.get(s.type);
+				if(!queue || !queue.length) return;
+				try {
+					s.import(queue.shift());
+				} catch (e) {
+					console.warn('Could not restore the settings of a ' + s.type + ' view.', e);
+				}
+			});
+		}
+
 		// Total hack, but we need to give the directives time to finish registering themselves.
 		setTimeout(function() {
+			var saved = visStateCache.state;
+			visStateCache.state = null;
+			if(saved) {
+				// Coming back from the Data page: put back what the user had. The layout
+				// stays as whichever view they just clicked in the navbar.
+				restoreState(saved, palladioService.getStateFunctions());
+				return;
+			}
 			if(loadService.layout()) $scope.setLayout(loadService.layout());
 			loadService.build(palladioService.getStateFunctions());
+			// The view named in an embed URL wins over the layout saved in the file.
+			if(embedService.active) {
+				$scope.$apply(function() { $scope.setLayout(embedService.layout); });
+				// An embedded map opens zoomed to its data, not to the center/zoom saved
+				// in the file, by pressing the map's own "Zoom to data" button once the
+				// restored center/zoom have been applied. It's pressed twice: the first
+				// zoom change after load draws the tiles and points offset from where
+				// Leaflet thinks they are (seen with the map component's Leaflet 0.7),
+				// and the second press, a pan to the same bounds, puts them right.
+				if(embedService.layout === 'geo') {
+					var zoomToData = function() {
+						var button = document.querySelector('#map-view-with-settings .zoom-to-data-control');
+						if(button) button.click();
+					};
+					setTimeout(zoomToData, 500);
+					setTimeout(zoomToData, 1500);
+				}
+			}
 		}, 1000);
 	});
